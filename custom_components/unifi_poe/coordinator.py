@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import logging
 import ssl
@@ -21,9 +22,11 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    BATCH_DELAY_SECONDS,
     CONF_SITE,
     CONF_VERIFY_SSL,
     DEFAULT_ON_POE_MODE,
+    DOMAIN,
     OFF_POE_MODE,
     SCAN_INTERVAL_SECONDS,
 )
@@ -63,6 +66,12 @@ class UnifiPoeCoordinator(DataUpdateCoordinator[None]):
         # Merkt sich je Port den letzten aktiven (nicht "off") PoE-Modus,
         # damit ein Switch beim Einschalten den richtigen Modus wiederherstellt.
         self.last_active_poe_mode: dict[str, str] = {}
+
+        # Befehle je Switch (MAC) sammeln und gebündelt senden.
+        self._pending: dict[str, dict[int, tuple[str, str]]] = {}
+        self._pending_futures: dict[str, list[asyncio.Future[None]]] = {}
+        self._flush_tasks: dict[str, asyncio.Task[None]] = {}
+        self._device_locks: dict[str, asyncio.Lock] = {}
 
     async def async_setup(self) -> None:
         """Login und ersten Datenabruf durchführen.
@@ -110,14 +119,56 @@ class UnifiPoeCoordinator(DataUpdateCoordinator[None]):
         return self.controller.ports.get(obj_id)
 
     async def async_set_poe_mode(self, obj_id: str, device_mac: str, port_idx: int, mode: str) -> None:
-        """PoE-Modus für einen Port setzen."""
-        device = self.controller.devices[device_mac]
-        await self.controller.request(
-            DeviceSetPoePortModeRequest.create(device, port_idx=port_idx, mode=mode)
-        )
-        if mode != OFF_POE_MODE:
-            self.last_active_poe_mode[obj_id] = mode
+        """PoE-Modus für einen Port setzen.
+
+        Der Controller erwartet je Switch die komplette Liste ``port_overrides``.
+        Würde jeder Port seine eigene Anfrage schicken (z. B. wenn ein
+        ``switch.turn_off`` mehrere Ports desselben Switches gleichzeitig
+        schaltet), baut jede Anfrage auf demselben alten Stand auf und die
+        zuletzt eintreffende setzt alle anderen Ports zurück. Deshalb werden
+        Befehle je Switch kurz gesammelt und als *eine* Anfrage geschickt.
+        """
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[None] = loop.create_future()
+        self._pending.setdefault(device_mac, {})[port_idx] = (obj_id, mode)
+        self._pending_futures.setdefault(device_mac, []).append(future)
+        if device_mac not in self._flush_tasks:
+            self._flush_tasks[device_mac] = self.hass.async_create_background_task(
+                self._async_flush(device_mac), f"{DOMAIN} PoE {device_mac}"
+            )
+        await future
         await self.async_request_refresh()
+
+    async def _async_flush(self, device_mac: str) -> None:
+        """Gesammelte Befehle eines Switches als eine Anfrage senden."""
+        await asyncio.sleep(BATCH_DELAY_SECONDS)
+        lock = self._device_locks.setdefault(device_mac, asyncio.Lock())
+        async with lock:
+            # Ab hier gehen neue Befehle in einen neuen Stapel.
+            self._flush_tasks.pop(device_mac, None)
+            pending = self._pending.pop(device_mac, {})
+            futures = self._pending_futures.pop(device_mac, [])
+            try:
+                # Frischen Stand holen, damit ein kurz zuvor gesendeter Stapel
+                # nicht mit veralteten port_overrides überschrieben wird.
+                await self.controller.devices.update()
+                device = self.controller.devices[device_mac]
+                targets = [(idx, mode) for idx, (_, mode) in sorted(pending.items())]
+                _LOGGER.debug("%s: setze PoE %s", device_mac, targets)
+                await self.controller.request(
+                    DeviceSetPoePortModeRequest.create(device, targets=targets)
+                )
+            except Exception as err:  # noqa: BLE001 - an alle Aufrufer weiterreichen
+                for future in futures:
+                    if not future.done():
+                        future.set_exception(err)
+                return
+            for obj_id, mode in pending.values():
+                if mode != OFF_POE_MODE:
+                    self.last_active_poe_mode[obj_id] = mode
+            for future in futures:
+                if not future.done():
+                    future.set_result(None)
 
     def resolve_on_mode(self, obj_id: str) -> str:
         """Modus bestimmen, der beim Einschalten eines Ports verwendet wird."""

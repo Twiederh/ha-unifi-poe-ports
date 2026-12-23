@@ -14,6 +14,10 @@ DEFAULT_VERIFY_SSL = False
 # Wie oft der UniFi-Controller nach Port-/PoE-Status abgefragt wird.
 SCAN_INTERVAL_SECONDS = 30
 
+# So lange werden PoE-Befehle je Switch gesammelt, bevor sie gebündelt
+# (eine Anfrage mit allen Ports) an den Controller gehen.
+BATCH_DELAY_SECONDS = 0.5
+
 # PoE-Modus, der beim Wiedereinschalten verwendet wird, solange noch kein
 # anderer Modus für den Port beobachtet wurde.
 DEFAULT_ON_POE_MODE = "auto"
