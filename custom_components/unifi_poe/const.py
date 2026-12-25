@@ -14,6 +14,10 @@ DEFAULT_VERIFY_SSL = False
 # Wie oft der UniFi-Controller nach Port-/PoE-Status abgefragt wird.
 SCAN_INTERVAL_SECONDS = 30
 
+# Wartezeit nach einer abgelehnten Anmeldung (UniFi sperrt sonst bei zu
+# vielen Versuchen).
+LOGIN_RETRY_SECONDS = 300
+
 # So lange werden PoE-Befehle je Switch gesammelt, bevor sie gebündelt
 # (eine Anfrage mit allen Ports) an den Controller gehen.
 BATCH_DELAY_SECONDS = 0.5

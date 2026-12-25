@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from typing import Any
 
+import aiohttp
+from aiounifi.errors import AiounifiException
 from aiounifi.interfaces.api_handlers import ItemEvent
 from aiounifi.models.port import Port
 
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
 
 from .const import DOMAIN, OFF_POE_MODE
 from .coordinator import UnifiPoeCoordinator
@@ -115,13 +118,16 @@ class UnifiPoePortSwitch(CoordinatorEntity[UnifiPoeCoordinator], SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """PoE für diesen Port einschalten."""
-        mode = self.coordinator.resolve_on_mode(self._obj_id)
-        await self.coordinator.async_set_poe_mode(
-            self._obj_id, self._device_mac, self._port_idx, mode
-        )
+        await self._async_set(self.coordinator.resolve_on_mode(self._obj_id))
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """PoE für diesen Port ausschalten."""
-        await self.coordinator.async_set_poe_mode(
-            self._obj_id, self._device_mac, self._port_idx, OFF_POE_MODE
-        )
+        await self._async_set(OFF_POE_MODE)
+
+    async def _async_set(self, mode: str) -> None:
+        try:
+            await self.coordinator.async_set_poe_mode(
+                self._obj_id, self._device_mac, self._port_idx, mode
+            )
+        except (AiounifiException, aiohttp.ClientError, TimeoutError, UpdateFailed) as err:
+            raise HomeAssistantError(f"PoE konnte nicht geschaltet werden: {err}") from err

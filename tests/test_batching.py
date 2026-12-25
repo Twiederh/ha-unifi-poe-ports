@@ -9,6 +9,7 @@ import types
 import unittest
 from unittest.mock import MagicMock
 
+from aiounifi.errors import LoginRequired
 from aiounifi.models.device import Device
 
 ROOT = Path(
@@ -44,6 +45,10 @@ _module(
     Platform=MagicMock(),
 )
 _module("homeassistant.core", HomeAssistant=object)
+class UpdateFailed(Exception):
+    pass
+
+
 _module(
     "homeassistant.exceptions", ConfigEntryAuthFailed=Exception, ConfigEntryNotReady=Exception
 )
@@ -51,7 +56,7 @@ _module("homeassistant.helpers.aiohttp_client", async_get_clientsession=MagicMoc
 _module(
     "homeassistant.helpers.update_coordinator",
     DataUpdateCoordinator=_Coordinator,
-    UpdateFailed=Exception,
+    UpdateFailed=UpdateFailed,
 )
 _module("unifi_poe").__path__ = [str(ROOT)]
 
@@ -71,6 +76,10 @@ class FakeController:
             "port_table": [{"port_idx": i} for i in range(1, 5)],
         }
         self.requests = 0
+        self.logged_in = True
+        self.login_ok = True
+        self.logins = 0
+        self.ports = {}
         self.fail = False
         self.devices = self
         self._device = Device(deepcopy(self.server))
@@ -80,7 +89,15 @@ class FakeController:
 
     async def update(self):
         await asyncio.sleep(0.01)
+        if not self.logged_in:
+            raise LoginRequired
         self._device = Device(deepcopy(self.server))
+
+    async def login(self):
+        self.logins += 1
+        if not self.login_ok:
+            raise LoginRequired
+        self.logged_in = True
 
     async def request(self, request):
         if self.fail:
@@ -138,6 +155,27 @@ class BatchingTest(unittest.IsolatedAsyncioTestCase):
         c.controller.fail = False
         await _set(c, (1, 2), "off")
         self.assertEqual(c.controller.modes(), {1: "off", 2: "off", 3: "auto", 4: "auto"})
+
+
+class SessionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_expired_session_is_renewed(self):
+        c = _coordinator()
+        c.controller.logged_in = False
+        await c._async_update_data()
+        self.assertEqual(c.controller.logins, 1)
+
+    async def test_rejected_login_asks_for_credentials_and_recovers(self):
+        c = _coordinator()
+        c.entry = MagicMock()
+        c.controller.logged_in = c.controller.login_ok = False
+        for _ in range(3):
+            with self.assertRaises(UpdateFailed):
+                await c._async_update_data()
+        self.assertEqual(c.controller.logins, 1)  # no hammering
+        c.entry.async_start_reauth.assert_called_once()
+        c.controller.login_ok = True
+        c._login_blocked_until = 0
+        await c._async_update_data()
 
 
 if __name__ == "__main__":

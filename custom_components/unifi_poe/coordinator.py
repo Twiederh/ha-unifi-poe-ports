@@ -6,6 +6,7 @@ import asyncio
 from datetime import timedelta
 import logging
 import ssl
+from time import monotonic
 
 import aiohttp
 from aiounifi.controller import Controller
@@ -27,6 +28,7 @@ from .const import (
     CONF_VERIFY_SSL,
     DEFAULT_ON_POE_MODE,
     DOMAIN,
+    LOGIN_RETRY_SECONDS,
     OFF_POE_MODE,
     SCAN_INTERVAL_SECONDS,
 )
@@ -37,11 +39,15 @@ _LOGGER = logging.getLogger(__name__)
 class UnifiPoeCoordinator(DataUpdateCoordinator[None]):
     """Fragt regelmäßig den UniFi-Controller nach dem PoE-Zustand aller Ports ab."""
 
+    # Nach einer abgelehnten Anmeldung erst ab diesem Zeitpunkt neu versuchen.
+    _login_blocked_until: float = 0.0
+
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Coordinator einrichten."""
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=entry.title,
             update_interval=timedelta(seconds=SCAN_INTERVAL_SECONDS),
         )
@@ -97,15 +103,39 @@ class UnifiPoeCoordinator(DataUpdateCoordinator[None]):
     async def _async_update_data(self) -> None:
         """Aktuelle Geräte-/Portdaten vom Controller holen."""
         try:
-            await self.controller.devices.update()
-        except (Unauthorized, LoginRequired) as err:
-            raise ConfigEntryAuthFailed("Anmeldung am UniFi-Controller verloren") from err
+            await self._async_fetch_devices()
         except (RequestError, aiohttp.ClientError, TimeoutError) as err:
             raise UpdateFailed(f"UniFi-Controller nicht erreichbar: {err}") from err
         except AiounifiException as err:
             raise UpdateFailed(f"Fehler beim Abrufen der UniFi-Daten: {err}") from err
 
         self._remember_active_modes()
+
+    async def _async_fetch_devices(self) -> None:
+        """Geräte abrufen und eine abgelaufene Sitzung selbst erneuern.
+
+        Bewusst ohne ConfigEntryAuthFailed: damit würde Home Assistant die
+        regelmäßige Abfrage bis zum nächsten Neuladen ganz einstellen, auch
+        wenn der Controller die Anmeldung nur vorübergehend ablehnt (z. B.
+        während eines Neustarts). Stattdessen wird zur erneuten Eingabe der
+        Zugangsdaten aufgefordert und trotzdem in Abständen weiter versucht.
+        """
+        try:
+            await self.controller.devices.update()
+            return
+        except (Unauthorized, LoginRequired) as err:
+            if monotonic() < self._login_blocked_until:
+                raise UpdateFailed("Anmeldung am UniFi-Controller abgelehnt") from err
+        try:
+            await self.controller.login()
+        except (RequestError, aiohttp.ClientError, TimeoutError):
+            raise  # nicht erreichbar - beim nächsten Abruf erneut versuchen
+        except AiounifiException as err:
+            self._login_blocked_until = monotonic() + LOGIN_RETRY_SECONDS
+            if isinstance(err, (Unauthorized, LoginRequired)):
+                self.entry.async_start_reauth(self.hass)
+            raise UpdateFailed(f"Anmeldung am UniFi-Controller abgelehnt: {err}") from err
+        await self.controller.devices.update()
 
     def _remember_active_modes(self) -> None:
         """Aktuell aktive PoE-Modi für spätere "Einschalten"-Befehle merken."""
@@ -151,7 +181,7 @@ class UnifiPoeCoordinator(DataUpdateCoordinator[None]):
             try:
                 # Frischen Stand holen, damit ein kurz zuvor gesendeter Stapel
                 # nicht mit veralteten port_overrides überschrieben wird.
-                await self.controller.devices.update()
+                await self._async_fetch_devices()
                 device = self.controller.devices[device_mac]
                 targets = [(idx, mode) for idx, (_, mode) in sorted(pending.items())]
                 _LOGGER.debug("%s: setze PoE %s", device_mac, targets)

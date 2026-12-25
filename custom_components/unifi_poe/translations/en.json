@@ -11,6 +11,13 @@
           "site": "Site ID",
           "verify_ssl": "Verify SSL certificate"
         }
+      },
+      "reauth_confirm": {
+        "description": "The UniFi controller rejects the stored credentials.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -19,7 +26,8 @@
       "unknown": "Unexpected error."
     },
     "abort": {
-      "already_configured": "This controller/site is already configured."
+      "already_configured": "This controller/site is already configured.",
+      "reauth_successful": "Credentials updated."
     }
   }
 }

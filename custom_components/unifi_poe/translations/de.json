@@ -11,6 +11,13 @@
           "site": "Site-ID",
           "verify_ssl": "SSL-Zertifikat prüfen"
         }
+      },
+      "reauth_confirm": {
+        "description": "Der UniFi-Controller lehnt die gespeicherten Zugangsdaten ab.",
+        "data": {
+          "username": "Benutzername",
+          "password": "Passwort"
+        }
       }
     },
     "error": {
@@ -19,7 +26,8 @@
       "unknown": "Unerwarteter Fehler."
     },
     "abort": {
-      "already_configured": "Dieser Controller/diese Site ist bereits konfiguriert."
+      "already_configured": "Dieser Controller/diese Site ist bereits konfiguriert.",
+      "reauth_successful": "Zugangsdaten aktualisiert."
     }
   }
 }

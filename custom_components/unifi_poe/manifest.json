@@ -8,5 +8,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Twiederh/ha-unifi-poe-ports/issues",
   "requirements": ["aiounifi>=64"],
-  "version": "0.1.2"
+  "version": "0.1.3"
 }
